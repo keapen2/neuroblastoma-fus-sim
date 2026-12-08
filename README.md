@@ -9,7 +9,7 @@ A 3D pediatric neuroblastoma digital twin generator and k-Wave focused ultrasoun
 ## Repository Contents
 
 - `generate_twin.py` — Segments anatomy and tumor regions from `image.png`, constructs a 3D digital twin (`128 × 128 × 256`, `2.5 mm` voxel spacing), and exports CT DICOM slices (`Pediatric_Neuroblastoma_DICOM/`) plus `kwave_digital_twin.mat`.
-- `Wave_sim.m` — Runs a 3D continuous-wave FUS simulation (`100 kHz`, `0.5 MPa`, `64 × 64 × 64` tumor ROI) in MATLAB using k-Wave and saves the 3D propagation and `-6 dB` focal zone animation to `Neuroblastoma_3D_Continuous_Wave.mp4`.
+- `Wave_sim.m` — Runs a 3D continuous-wave FUS simulation (`100 kHz`, `0.5 MPa`, `64 × 64 × 64` tumor ROI) in MATLAB using k-Wave, prints quantitative targetability metrics to `metrics_summary.txt`, and saves the 3D propagation and `-6 dB` focal zone animation to `Neuroblastoma_3D_Continuous_Wave.mp4`.
 - `Interactive_Digital_Twin.fig` — Saved MATLAB 3D figure of the digital twin.
 
 ## Prerequisites
@@ -38,10 +38,9 @@ This generates:
    ```matlab
    addpath(genpath('path/to/k-Wave'));
    ```
-2. `Wave_sim.m` loads `kwave_digital_twin_highres.mat` by default. If you are using the output from `generate_twin.py`, either update line 6 of `Wave_sim.m` to `load('kwave_digital_twin.mat');` or rename the `.mat` file accordingly.
-3. Run the simulation in MATLAB:
+2. Run the simulation in MATLAB (loads `kwave_digital_twin_highres.mat` if present, otherwise falls back to `kwave_digital_twin.mat`):
    ```matlab
    Wave_sim
    ```
 
-This runs `kspaceFirstOrder3D`, visualizes the 3D continuous-wave propagation and `-6 dB` therapeutic focal zone, and writes `Neuroblastoma_3D_Continuous_Wave.mp4`.
+This runs `kspaceFirstOrder3D`, prints and saves quantitative targetability metrics (`metrics_summary.txt`), visualizes the 3D continuous-wave propagation and `-6 dB` therapeutic focal zone, and writes `Neuroblastoma_3D_Continuous_Wave.mp4`.

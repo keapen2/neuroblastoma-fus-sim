@@ -2,8 +2,15 @@
 % 3D k-Wave Focused Ultrasound Targetability Simulation (Continuous Wave)
 % =========================================================================
 clearvars; close all; clc;
-disp('Loading Organic Digital Twin...');
-load('kwave_digital_twin_highres.mat');
+if exist('kwave_digital_twin_highres.mat', 'file')
+    mat_file = 'kwave_digital_twin_highres.mat';
+elseif exist('kwave_digital_twin.mat', 'file')
+    mat_file = 'kwave_digital_twin.mat';
+else
+    error('Could not find kwave_digital_twin_highres.mat or kwave_digital_twin.mat.');
+end
+fprintf('Loading Organic Digital Twin from %s...\n', mat_file);
+load(mat_file);
 
 % 1. Permute Python arrays (Z, Y, X) to standard MATLAB coordinates (X, Y, Z)
 c_full    = permute(double(sound_speed), [3, 2, 1]);
@@ -63,6 +70,67 @@ p_max_3d = reshape(sensor_data.p_max, [Nx, Ny, Nz]);
 Nt = size(sensor_data.p, 2);
 p_4d = reshape(sensor_data.p, [Nx, Ny, Nz, Nt]);
 
+% 6B. Quantitative Targetability Metrics
+tumor_mask_roi = tumor_roi > 0;
+bone_roi = double(medium.sound_speed > 2000);
+bone_mask_roi = bone_roi > 0;
+
+if exist('body_mask', 'var')
+    body_full = permute(double(body_mask), [3, 2, 1]);
+    healthy_mask_roi = (body_full(x_range, y_range, z_range) > 0) & ~tumor_mask_roi & ~bone_mask_roi & ~logical(bowl_mask);
+else
+    healthy_mask_roi = ~tumor_mask_roi & ~bone_mask_roi & ~logical(bowl_mask);
+end
+if ~any(healthy_mask_roi(:))
+    healthy_mask_roi = ~tumor_mask_roi & ~bone_mask_roi & ~logical(bowl_mask);
+end
+
+p_max_mpa = p_max_3d / 1e6;
+safe_peak = @(mask) max([0.0; reshape(p_max_mpa(mask), [], 1)]);
+peak_tumor_mpa   = safe_peak(tumor_mask_roi);
+peak_bone_mpa    = safe_peak(bone_mask_roi);
+peak_healthy_mpa = safe_peak(healthy_mask_roi);
+
+[max_p_val, max_idx] = max(p_max_3d(:));
+focal_threshold = max_p_val * 0.5;
+focal_zone_mask = p_max_3d >= focal_threshold;
+focal_voxel_count = nnz(focal_zone_mask);
+if focal_voxel_count > 0
+    focal_in_tumor_pct = 100.0 * nnz(focal_zone_mask & tumor_mask_roi) / focal_voxel_count;
+else
+    focal_in_tumor_pct = 0.0;
+end
+
+[act_x, act_y, act_z] = ind2sub(size(p_max_3d), max_idx);
+actual_focus_pos = [act_x, act_y, act_z];
+focal_shift_mm = norm((actual_focus_pos - focus_pos) * dx_mm);
+
+metrics_lines = {
+    '=== Quantitative Targetability Metrics ==='
+    sprintf('Input Volume:                %s', mat_file)
+    sprintf('Peak Pressure (Tumor ROI):   %.4f MPa', peak_tumor_mpa)
+    sprintf('Peak Pressure (Bone ROI):    %.4f MPa', peak_bone_mpa)
+    sprintf('Peak Pressure (Healthy):     %.4f MPa', peak_healthy_mpa)
+    sprintf('-6 dB Focal Zone in Tumor:   %.2f%% (%d / %d voxels)', ...
+        focal_in_tumor_pct, nnz(focal_zone_mask & tumor_mask_roi), focal_voxel_count)
+    sprintf('Intended Focus (voxels):     [%d, %d, %d]', focus_pos(1), focus_pos(2), focus_pos(3))
+    sprintf('Actual Peak (voxels):        [%d, %d, %d] (%.4f MPa)', act_x, act_y, act_z, max_p_val / 1e6)
+    sprintf('Focal Shift Distance:        %.2f mm', focal_shift_mm)
+    '=========================================='
+};
+
+metrics_report = strjoin(metrics_lines, newline);
+fprintf('\n%s\n\n', metrics_report);
+
+fid = fopen('metrics_summary.txt', 'w');
+if fid ~= -1
+    fprintf(fid, '%s\n', metrics_report);
+    fclose(fid);
+    disp('Saved quantitative metrics to metrics_summary.txt');
+else
+    warning('Could not open metrics_summary.txt for writing.');
+end
+
 % 7. Live 3D Continuous Wave Propagation + Targetability Visualization
 fig3d = figure('Color', [0.06 0.06 0.09], 'Name', '3D Continuous Wave Ultrasound Propagation', 'Position', [150, 100, 900, 680]);
 
@@ -71,7 +139,6 @@ p1 = patch(isosurface(smooth3(tumor_roi, 'gaussian', 3), 0.4));
 set(p1, 'FaceColor', [1.0 0.1 0.35], 'EdgeColor', 'none', 'FaceAlpha', 0.45); hold on;
 
 % Plot Bones/Spine if present in the cropped volume (White/Gray)
-bone_roi = double(medium.sound_speed > 2000);
 if any(bone_roi(:))
     p_bone = patch(isosurface(smooth3(bone_roi, 'gaussian', 3), 0.4));
     set(p_bone, 'FaceColor', [0.85 0.85 0.9], 'EdgeColor', 'none', 'FaceAlpha', 0.35);
@@ -119,7 +186,6 @@ end
 if ishandle(h_pos), delete(h_pos); end
 if ishandle(h_neg), delete(h_neg); end
 
-focal_threshold = max(p_max_3d(:)) * 0.5;
 p3 = patch(isosurface(smooth3(p_max_3d), focal_threshold));
 set(p3, 'FaceColor', [1.0 0.6 0.1], 'EdgeColor', 'none', 'FaceAlpha', 0.7);
 title('3D Targetability: Therapeutic Focus on Neuroblastoma', 'Color', 'w', 'FontSize', 12);

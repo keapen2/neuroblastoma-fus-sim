@@ -29,6 +29,28 @@ kgrid = kWaveGrid(Nx, dx, Ny, dy, Nz, dz);
 medium.sound_speed = c_full(x_range, y_range, z_range);
 medium.density     = rho_full(x_range, y_range, z_range);
 tumor_roi          = mask_full(x_range, y_range, z_range);
+bone_roi           = double(medium.sound_speed > 2000);
+
+if exist('body_mask', 'var')
+    body_full = permute(double(body_mask), [3, 2, 1]);
+    body_roi  = body_full(x_range, y_range, z_range) > 0;
+elseif exist('hu_volume', 'var')
+    hu_full   = permute(double(hu_volume), [3, 2, 1]);
+    body_roi  = hu_full(x_range, y_range, z_range) > -500;
+else
+    body_roi  = true(Nx, Ny, Nz); % Fallback if no body/HU mask is present
+end
+
+% Acoustic Attenuation (Power-Law Absorption: alpha = alpha_coeff * f^alpha_power)
+% Units: alpha_coeff in dB/(MHz^y cm), where y = medium.alpha_power
+alpha_water  = 0.002;  % Water / coupling background [dB/(MHz^1.5 cm)]
+alpha_tissue = 0.75;   % Soft tissue & tumor [dB/(MHz^1.5 cm)]
+alpha_bone   = 10.0;   % Cortical bone / spine / ribs [dB/(MHz^1.5 cm)]
+
+medium.alpha_power = 1.5;
+medium.alpha_coeff = ones(Nx, Ny, Nz) * alpha_water;
+medium.alpha_coeff(body_roi | (tumor_roi > 0)) = alpha_tissue;
+medium.alpha_coeff(bone_roi > 0)               = alpha_bone;
 
 % 3. Find the center of the tumor to set as the acoustic target
 [tx, ty, tz] = ind2sub(size(tumor_roi), find(tumor_roi > 0));
@@ -72,15 +94,8 @@ p_4d = reshape(sensor_data.p, [Nx, Ny, Nz, Nt]);
 
 % 6B. Quantitative Targetability Metrics
 tumor_mask_roi = tumor_roi > 0;
-bone_roi = double(medium.sound_speed > 2000);
 bone_mask_roi = bone_roi > 0;
-
-if exist('body_mask', 'var')
-    body_full = permute(double(body_mask), [3, 2, 1]);
-    healthy_mask_roi = (body_full(x_range, y_range, z_range) > 0) & ~tumor_mask_roi & ~bone_mask_roi & ~logical(bowl_mask);
-else
-    healthy_mask_roi = ~tumor_mask_roi & ~bone_mask_roi & ~logical(bowl_mask);
-end
+healthy_mask_roi = body_roi & ~tumor_mask_roi & ~bone_mask_roi & ~logical(bowl_mask);
 if ~any(healthy_mask_roi(:))
     healthy_mask_roi = ~tumor_mask_roi & ~bone_mask_roi & ~logical(bowl_mask);
 end

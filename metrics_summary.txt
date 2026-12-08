@@ -1,10 +1,15 @@
 === Quantitative Targetability Metrics ===
 Input Volume:                kwave_digital_twin_highres.mat
-Peak Pressure (Tumor ROI):   1.1367 MPa
-Peak Pressure (Bone ROI):    0.3858 MPa
-Peak Pressure (Healthy):     1.1384 MPa
--6 dB Focal Zone in Tumor:   58.45% (1062 / 1817 voxels)
+Peak Pressure (Tumor ROI):   1.2452 MPa
+Peak Pressure (Bone ROI):    0.4499 MPa
+Peak Pressure (Healthy):     1.0826 MPa
+-6 dB Focal Zone in Tumor:   51.34% (1017 / 1981 voxels)
 Intended Focus (voxels):     [34, 39, 34]
-Actual Peak (voxels):        [34, 29, 34] (1.1384 MPa)
-Focal Shift Distance:        20.00 mm
+Actual Peak (voxels):        [34, 37, 34] (1.2452 MPa)
+Focal Shift Distance:        4.00 mm
+--- Bioheat Thermal Metrics (60 s Sonication, T0 = 37.0 C) ---
+Peak Temp (Tumor ROI):       40.17 C (+3.17 C)
+Peak Temp (Bone ROI):        38.20 C (+1.20 C)
+Peak Temp (Healthy):         39.10 C (+2.10 C)
+Peak Thermal Dose (Tumor):   0.0059 CEM43 min
 ==========================================

@@ -51,7 +51,10 @@ kgrid = kWaveGrid(Nx, dx, Ny, dy, Nz, dz);
 medium.sound_speed = c_full(x_range, y_range, z_range);
 medium.density     = rho_full(x_range, y_range, z_range);
 tumor_roi          = mask_full(x_range, y_range, z_range);
+tumor_mask_roi     = tumor_roi > 0;
 bone_roi           = double(medium.sound_speed > 2000);
+bone_mask_roi      = bone_roi > 0;
+lung_mask_roi      = medium.sound_speed < 1000;
 
 if exist('body_mask', 'var')
     body_full = permute(double(body_mask), [3, 2, 1]);
@@ -62,17 +65,46 @@ elseif exist('hu_volume', 'var')
 else
     body_roi  = true(Nx, Ny, Nz); % Fallback if no body/HU mask is present
 end
+soft_tissue_roi = body_roi & ~bone_mask_roi & ~lung_mask_roi & ~tumor_mask_roi;
 
-% Acoustic Attenuation (Power-Law Absorption: alpha = alpha_coeff * f^alpha_power)
+% 2B. Realistic Heterogeneous Tissue Properties, Attenuation, & Nonlinearity
+% Water coupling bath outside body (gives realistic skin acoustic impedance boundary)
+medium.sound_speed(~body_roi) = 1482.0;
+medium.density(~body_roi)     = 1000.0;
+
+% Healthy soft tissue with subtle reproducible spatial heterogeneity (+/-1.5%)
+rng(42);
+tissue_var = smooth3(randn(Nx, Ny, Nz), 'gaussian', 5, 1.2);
+tissue_var = tissue_var / max(std(tissue_var(:)), eps);
+c_soft     = 1540.0 * (1 + 0.015 * tissue_var);
+rho_soft   = 1040.0 * (1 + 0.015 * tissue_var);
+medium.sound_speed(soft_tissue_roi) = max(1450.0, c_soft(soft_tissue_roi));
+medium.density(soft_tissue_roi)     = max(950.0, rho_soft(soft_tissue_roi));
+
+% Solid neuroblastoma tumor (slightly higher stiffness, density, & absorption)
+medium.sound_speed(tumor_mask_roi) = 1575.0;
+medium.density(tumor_mask_roi)     = 1065.0;
+
+% Acoustic Attenuation (Power-Law: alpha = alpha_coeff * f^alpha_power)
 % Units: alpha_coeff in dB/(MHz^y cm), where y = medium.alpha_power
-alpha_water  = 0.002;  % Water / coupling background [dB/(MHz^1.5 cm)]
-alpha_tissue = 0.75;   % Soft tissue & tumor [dB/(MHz^1.5 cm)]
+alpha_water  = 0.002;  % Degassed coupling water [dB/(MHz^1.5 cm)]
+alpha_tissue = 0.75;   % Healthy soft tissue [dB/(MHz^1.5 cm)]
+alpha_tumor  = 1.05;   % Neuroblastoma tumor [dB/(MHz^1.5 cm)]
 alpha_bone   = 10.0;   % Cortical bone / spine / ribs [dB/(MHz^1.5 cm)]
+alpha_lung   = 40.0;   % Lung air-parenchyma barrier [dB/(MHz^1.5 cm)]
 
 medium.alpha_power = 1.5;
 medium.alpha_coeff = ones(Nx, Ny, Nz) * alpha_water;
-medium.alpha_coeff(body_roi | (tumor_roi > 0)) = alpha_tissue;
-medium.alpha_coeff(bone_roi > 0)               = alpha_bone;
+medium.alpha_coeff(soft_tissue_roi) = alpha_tissue;
+medium.alpha_coeff(tumor_mask_roi)  = alpha_tumor;
+medium.alpha_coeff(bone_mask_roi)   = alpha_bone;
+medium.alpha_coeff(lung_mask_roi)   = alpha_lung;
+
+% Acoustic Nonlinearity Parameter (B/A) for finite-amplitude harmonic generation
+medium.BonA = ones(Nx, Ny, Nz) * 5.0;
+medium.BonA(soft_tissue_roi) = 6.5;
+medium.BonA(tumor_mask_roi)  = 7.5;
+medium.BonA(bone_mask_roi)   = 7.0;
 
 % 3. Find the center of the tumor to set as the acoustic target
 [tx, ty, tz] = ind2sub(size(tumor_roi), find(tumor_roi > 0));
@@ -85,8 +117,8 @@ end
 % 4. Place a Focused Ultrasound (FUS) Transducer Outside the Body
 transducer_pos = [focus_pos(1), 6, focus_pos(3)];
 max_half_ap = min([focus_pos(1) - 2, Nx - focus_pos(1) - 1, focus_pos(3) - 2, Nz - focus_pos(3) - 1]);
-diameter = min(37, 2 * floor(max_half_ap) - 1); % Wider aperture sharpens focus & reduces pre-focal shift
-focal_offset_vox = round(6.0 / dx_mm);          % Compensate for diffraction + attenuation pre-focal shift
+diameter = min(41, 2 * floor(max_half_ap) - 1); % Wider aperture sharpens focus & reduces pre-focal shift
+focal_offset_vox = round(18.0 / dx_mm);         % Compensate for 100 kHz diffraction + attenuation pre-focal shift
 radius_of_curvature = max(round(norm(focus_pos - transducer_pos)) + focal_offset_vox, ceil(diameter / 2) + 1);
 bowl_mask = makeBowl([Nx, Ny, Nz], transducer_pos, radius_of_curvature, diameter, focus_pos);
 
@@ -116,19 +148,68 @@ p_max_3d = reshape(sensor_data.p_max, [Nx, Ny, Nz]);
 Nt = size(sensor_data.p, 2);
 p_4d = reshape(sensor_data.p, [Nx, Ny, Nz, Nt]);
 
-% 6B. Quantitative Targetability Metrics
-tumor_mask_roi = tumor_roi > 0;
-bone_mask_roi = bone_roi > 0;
+% 6B. Coupled Pennes Bioheat Thermal Simulation (60 s Continuous Sonication)
+disp('Running Coupled 3D Pennes Bioheat Thermal Simulation...');
+T_points = round(3 * (1 / freq) / kgrid.dt);
+if Nt >= T_points && T_points >= 4
+    p_ss = reshape(extractAmpPhase(double(sensor_data.p(:, (Nt - T_points + 1):end)), ...
+        1 / kgrid.dt, freq, 'Dim', 2), [Nx, Ny, Nz]);
+else
+    p_ss = double(p_max_3d);
+end
+
+alpha_np = db2neper(medium.alpha_coeff, medium.alpha_power) .* (2 * pi * freq) .^ medium.alpha_power;
+Q_heat = alpha_np .* (p_ss .^ 2) ./ (medium.density .* medium.sound_speed);
+Q_heat(~body_roi | logical(bowl_mask)) = 0.0; % Restrict heating to patient tissue
+
+medium_th.density = medium.density;
+medium_th.thermal_conductivity = ones(Nx, Ny, Nz) * 0.60; % Water [W/(m.K)]
+medium_th.thermal_conductivity(soft_tissue_roi) = 0.50;
+medium_th.thermal_conductivity(tumor_mask_roi)  = 0.55;
+medium_th.thermal_conductivity(bone_mask_roi)   = 0.32;
+medium_th.thermal_conductivity(lung_mask_roi)   = 0.28;
+
+medium_th.specific_heat = ones(Nx, Ny, Nz) * 4184.0; % Water [J/(kg.K)]
+medium_th.specific_heat(soft_tissue_roi) = 3600.0;
+medium_th.specific_heat(tumor_mask_roi)  = 3700.0;
+medium_th.specific_heat(bone_mask_roi)   = 1300.0;
+medium_th.specific_heat(lung_mask_roi)   = 3886.0;
+
+medium_th.blood_density             = 1060.0; % [kg/m^3]
+medium_th.blood_specific_heat       = 3617.0; % [J/(kg.K)]
+medium_th.blood_ambient_temperature = 37.0;   % [degC]
+medium_th.blood_perfusion_rate      = zeros(Nx, Ny, Nz); % [1/s]
+medium_th.blood_perfusion_rate(soft_tissue_roi) = 0.005;
+medium_th.blood_perfusion_rate(tumor_mask_roi)  = 0.008;
+medium_th.blood_perfusion_rate(lung_mask_roi)   = 0.002;
+
+source_th.T0 = 37.0;
+source_th.Q  = Q_heat;
+
+sonication_sec = 60.0;
+dt_therm = 0.5;
+kdiff = kWaveDiffusion(kgrid, medium_th, source_th, [], ...
+    'PlotSim', false, 'DisplayUpdates', false);
+kdiff.takeTimeStep(round(sonication_sec / dt_therm), dt_therm);
+T_final     = double(kdiff.T);
+cem43_final = double(kdiff.cem43);
+
+% 6C. Quantitative Acoustic & Thermal Targetability Metrics
 healthy_mask_roi = body_roi & ~tumor_mask_roi & ~bone_mask_roi & ~logical(bowl_mask);
 if ~any(healthy_mask_roi(:))
     healthy_mask_roi = ~tumor_mask_roi & ~bone_mask_roi & ~logical(bowl_mask);
 end
 
 p_max_mpa = p_max_3d / 1e6;
-safe_peak = @(mask) max([0.0; reshape(p_max_mpa(mask), [], 1)]);
-peak_tumor_mpa   = safe_peak(tumor_mask_roi);
-peak_bone_mpa    = safe_peak(bone_mask_roi);
-peak_healthy_mpa = safe_peak(healthy_mask_roi);
+safe_max = @(arr, mask, fallback) max([fallback; reshape(arr(mask), [], 1)]);
+peak_tumor_mpa   = safe_max(p_max_mpa, tumor_mask_roi, 0.0);
+peak_bone_mpa    = safe_max(p_max_mpa, bone_mask_roi, 0.0);
+peak_healthy_mpa = safe_max(p_max_mpa, healthy_mask_roi, 0.0);
+
+peak_T_tumor   = safe_max(T_final, tumor_mask_roi, 37.0);
+peak_T_bone    = safe_max(T_final, bone_mask_roi, 37.0);
+peak_T_healthy = safe_max(T_final, healthy_mask_roi, 37.0);
+peak_cem43_tum = safe_max(cem43_final, tumor_mask_roi, 0.0);
 
 [max_p_val, max_idx] = max(p_max_3d(:));
 focal_threshold = max_p_val * 0.5;
@@ -155,6 +236,11 @@ metrics_lines = {
     sprintf('Intended Focus (voxels):     [%d, %d, %d]', focus_pos(1), focus_pos(2), focus_pos(3))
     sprintf('Actual Peak (voxels):        [%d, %d, %d] (%.4f MPa)', act_x, act_y, act_z, max_p_val / 1e6)
     sprintf('Focal Shift Distance:        %.2f mm', focal_shift_mm)
+    sprintf('--- Bioheat Thermal Metrics (%.0f s Sonication, T0 = 37.0 C) ---', sonication_sec)
+    sprintf('Peak Temp (Tumor ROI):       %.2f C (+%.2f C)', peak_T_tumor, peak_T_tumor - 37.0)
+    sprintf('Peak Temp (Bone ROI):        %.2f C (+%.2f C)', peak_T_bone, peak_T_bone - 37.0)
+    sprintf('Peak Temp (Healthy):         %.2f C (+%.2f C)', peak_T_healthy, peak_T_healthy - 37.0)
+    sprintf('Peak Thermal Dose (Tumor):   %.4f CEM43 min', peak_cem43_tum)
     '=========================================='
 };
 
@@ -169,6 +255,42 @@ if fid ~= -1
 else
     warning('Could not open metrics_summary.txt for writing.');
 end
+
+% Save 2D Mid-Plane Acoustic & Thermal Slice Summary for Slides
+fig_slice = figure('Visible', 'off', 'Color', 'w', 'Position', [100, 100, 1050, 440]);
+z_mid = focus_pos(3);
+
+ax1 = subplot(1, 2, 1);
+imagesc(squeeze(p_max_mpa(:, :, z_mid))'); axis image;
+set(ax1, 'YDir', 'normal', 'XColor', 'k', 'YColor', 'k');
+hold on;
+if any(tumor_mask_roi(:, :, z_mid), 'all')
+    contour(squeeze(double(tumor_mask_roi(:, :, z_mid)))', [0.5 0.5], 'c', 'LineWidth', 1.5);
+end
+if any(bone_mask_roi(:, :, z_mid), 'all')
+    contour(squeeze(double(bone_mask_roi(:, :, z_mid)))', [0.5 0.5], 'w', 'LineWidth', 1.2);
+end
+cb1 = colorbar; set(cb1, 'Color', 'k'); colormap(ax1, 'hot');
+xlabel('X (voxels)', 'Color', 'k'); ylabel('Y (depth, voxels)', 'Color', 'k');
+title(sprintf('Peak Pressure [MPa] (Z = %d)', z_mid), 'Color', 'k');
+
+ax2 = subplot(1, 2, 2);
+imagesc(squeeze(T_final(:, :, z_mid))'); axis image;
+set(ax2, 'YDir', 'normal', 'XColor', 'k', 'YColor', 'k', ...
+    'CLim', [37.0, max(38.0, ceil(peak_T_tumor * 10) / 10)]);
+hold on;
+if any(tumor_mask_roi(:, :, z_mid), 'all')
+    contour(squeeze(double(tumor_mask_roi(:, :, z_mid)))', [0.5 0.5], 'w', 'LineWidth', 1.5);
+end
+if any(bone_mask_roi(:, :, z_mid), 'all')
+    contour(squeeze(double(bone_mask_roi(:, :, z_mid)))', [0.5 0.5], '--w', 'LineWidth', 1.2);
+end
+cb2 = colorbar; set(cb2, 'Color', 'k'); colormap(ax2, 'turbo');
+xlabel('X (voxels)', 'Color', 'k'); ylabel('Y (depth, voxels)', 'Color', 'k');
+title(sprintf('Temperature [C] after %.0f s (Z = %d)', sonication_sec, z_mid), 'Color', 'k');
+exportgraphics(fig_slice, 'FUS_Acoustic_Thermal_Slice.png', 'Resolution', 180);
+close(fig_slice);
+disp('Saved 2D acoustic & thermal slice summary to FUS_Acoustic_Thermal_Slice.png');
 
 % 7. Live 3D Continuous Wave Propagation + Targetability Visualization
 fig3d = figure('Color', [0.06 0.06 0.09], 'Name', '3D Continuous Wave Ultrasound Propagation', 'Position', [150, 100, 900, 680]);

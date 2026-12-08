@@ -1,10 +1,10 @@
 === Quantitative Targetability Metrics ===
 Input Volume:                kwave_digital_twin_highres.mat
-Peak Pressure (Tumor ROI):   0.6156 MPa
-Peak Pressure (Bone ROI):    0.2994 MPa
-Peak Pressure (Healthy):     0.7413 MPa
--6 dB Focal Zone in Tumor:   50.39% (912 / 1810 voxels)
-Intended Focus (voxels):     [53, 38, 28]
-Actual Peak (voxels):        [53, 22, 28] (0.7413 MPa)
-Focal Shift Distance:        32.00 mm
+Peak Pressure (Tumor ROI):   1.1367 MPa
+Peak Pressure (Bone ROI):    0.3858 MPa
+Peak Pressure (Healthy):     1.1384 MPa
+-6 dB Focal Zone in Tumor:   58.45% (1062 / 1817 voxels)
+Intended Focus (voxels):     [34, 39, 34]
+Actual Peak (voxels):        [34, 29, 34] (1.1384 MPa)
+Focal Shift Distance:        20.00 mm
 ==========================================

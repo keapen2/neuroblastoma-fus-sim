@@ -17,11 +17,33 @@ c_full    = permute(double(sound_speed), [3, 2, 1]);
 rho_full  = permute(double(density), [3, 2, 1]);
 mask_full = permute(double(tumor_mask), [3, 2, 1]);
 
-% 2. Crop a 64x64x64 Volume Around the Main Abdominal Tumor
-x_range = 60:123;   % Left-Right bounds
-y_range = 60:123;   % Depth bounds
-z_range = 100:163;  % Height bounds covering the big tumor
+% 2. Dynamically Center a 64x64x64 Volume Around the Main Abdominal Tumor
 Nx = 64; Ny = 64; Nz = 64;
+[Nx_full, Ny_full, Nz_full] = size(mask_full);
+
+% Initial search window covering the abdominal tumor region
+x_init = min(60, Nx_full):min(123, Nx_full);
+y_init = min(60, Ny_full):min(123, Ny_full);
+z_init = min(100, Nz_full):min(163, Nz_full);
+[tx0, ty0, tz0] = ind2sub([numel(x_init), numel(y_init), numel(z_init)], ...
+    find(mask_full(x_init, y_init, z_init) > 0));
+
+if isempty(tx0)
+    x_range = x_init; y_range = y_init; z_range = z_init;
+else
+    cx_full = x_init(1) + round(mean(tx0)) - 1;
+    cy_full = y_init(1) + round(mean(ty0)) - 1;
+    cz_full = z_init(1) + round(mean(tz0)) - 1;
+
+    % Center X and Z on the tumor; keep Y slightly posterior so anterior room remains for the transducer
+    x_start = max(1, min(Nx_full - Nx + 1, cx_full - floor(Nx / 2)));
+    y_start = max(1, min(Ny_full - Ny + 1, cy_full - round(Ny * 0.60)));
+    z_start = max(1, min(Nz_full - Nz + 1, cz_full - floor(Nz / 2)));
+
+    x_range = x_start:(x_start + Nx - 1);
+    y_range = y_start:(y_start + Ny - 1);
+    z_range = z_start:(z_start + Nz - 1);
+end
 
 % Calculate real-world spacing based on the Python export (dx_mm)
 dx = dx_mm * 1e-3; dy = dx; dz = dx; 
@@ -61,9 +83,11 @@ else
 end
 
 % 4. Place a Focused Ultrasound (FUS) Transducer Outside the Body
-transducer_pos = [focus_pos(1), 8, focus_pos(3)];
-radius_of_curvature = 28; % Focal length
-diameter = 25;            % Transducer aperture width
+transducer_pos = [focus_pos(1), 6, focus_pos(3)];
+max_half_ap = min([focus_pos(1) - 2, Nx - focus_pos(1) - 1, focus_pos(3) - 2, Nz - focus_pos(3) - 1]);
+diameter = min(37, 2 * floor(max_half_ap) - 1); % Wider aperture sharpens focus & reduces pre-focal shift
+focal_offset_vox = round(6.0 / dx_mm);          % Compensate for diffraction + attenuation pre-focal shift
+radius_of_curvature = max(round(norm(focus_pos - transducer_pos)) + focal_offset_vox, ceil(diameter / 2) + 1);
 bowl_mask = makeBowl([Nx, Ny, Nz], transducer_pos, radius_of_curvature, diameter, focus_pos);
 
 % 5. Configure the Continuous Ultrasound Beam (100 kHz)
@@ -81,7 +105,7 @@ disp('Running 3D k-Wave Continuous Wave Simulation...');
 set(0, 'DefaultFigureWindowStyle', 'normal');
 
 sensor_data = kspaceFirstOrder3D(kgrid, medium, source, sensor, ...
-    'PMLInside', true, ...
+    'PMLInside', false, ...
     'PMLSize', 8, ...
     'PlotPML', false, ...
     'PlotLayout', false, ...
